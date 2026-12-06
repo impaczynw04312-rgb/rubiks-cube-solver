@@ -1,0 +1,8 @@
+This entry is an original implementation. The two-phase algorithm is
+Herbert Kociemba's; the facelet ordering (faces U, R, F, D, L, B) follows
+Kociemba's convention as specified by the make.fun competition kit, whose
+cube semantics this solver was cross-checked against. No code from
+min2phase, Cube Explorer, kociemba, cubejs or the kit's house baseline is
+included: the cubie model and face turns are derived from 3D geometry in
+solver.mjs, and all coordinate, move and pruning tables are generated at
+startup.
