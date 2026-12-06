@@ -9,8 +9,9 @@
 // solution, phase-1 solutions are enumerated at increasing depth and phase 2
 // is solved for each, keeping the shortest total, until a fixed node budget
 // (never a clock, so output is deterministic) is spent. The budget is shared
-// across twelve views of the cube: itself, its inverse, whole-cube rotations
-// (which change which axis phase 1 orients) and their inverses.
+// across six views of the cube: whole-cube rotations putting each of the
+// three axes (+y, +x, +z) on the U/D axis, each also inverted, searched in
+// ascending phase-1 distance order.
 //
 // Facelet strings use the standard Kociemba order (faces U, R, F, D, L, B,
 // nine facelets each, row by row as seen from outside, U up for R/F/L/B, F at
@@ -234,6 +235,15 @@ function nextMoves(allowed) {
 }
 const NEXT1 = nextMoves(Array.from({ length: 18 }, (_, m) => m));
 const NEXT2 = nextMoves(MOVES2).map((list) => list.map((m) => MOVES2.indexOf(m))); // as MOVES2 slots
+// NEXT1 flattened for the phase-1 inner loop, plus a move bitmask per
+// last-face slot for intersecting with the zeroing/near-zeroing lists below.
+const NEXT1_FLAT = new Int8Array(7 * 18);
+const NEXT1_LEN = new Int8Array(7);
+const NEXT1_MASK = new Int32Array(7);
+NEXT1.forEach((list, i) => {
+  NEXT1_LEN[i] = list.length;
+  list.forEach((m, k) => { NEXT1_FLAT[i * 18 + k] = m; NEXT1_MASK[i] |= 1 << m; });
+});
 
 // ------------------------------------------------------------------- tables
 const T = { ready: false };
@@ -308,6 +318,47 @@ export function initTables() {
   // (UD-edge perm, slice perm) inside the subgroup.
   T.pCornerSlice = pairPruning(N_PERM8, N_PERM4, T.cornerMove, T.slicePermMove, 10, 0, 0);
   T.pUdSlice = pairPruning(N_PERM8, N_PERM4, T.udEdgeMove, T.slicePermMove, 10, 0, 0);
+  // Scaled move tables: child coordinate pre-multiplied by the pruning
+  // table's row stride, so the inner loops add instead of multiply.
+  const scaled = (table, stride) => {
+    const out = new Int32Array(table.length);
+    for (let i = 0; i < table.length; i++) out[i] = table[i] * stride;
+    return out;
+  };
+  T.twistMoveS = scaled(T.twistMove, N_SLICE);   // index into pSliceTwist rows
+  T.flipMoveS = scaled(T.flipMove, N_SLICE);     // index into pSliceFlip rows
+  T.twistMoveF = scaled(T.twistMove, N_FLIP);    // index into pTwistFlip rows
+  T.cornerMoveS = scaled(T.cornerMove, N_PERM4); // index into pCornerSlice rows
+  T.udEdgeMoveS = scaled(T.udEdgeMove, N_PERM4); // index into pUdSlice rows
+  // Zeroing / near-zeroing move masks per phase-1 coordinate: moves taking
+  // the coordinate to its solved value in one move (zeroing), or to a value
+  // that itself zeroes in one more (near-zeroing, solved included). At
+  // phase-1 togo 1 (resp. 2) only moves in the intersection of the three
+  // coordinates' zeroing (resp. near-zeroing) masks can pass the pruning
+  // test, so the last two levels iterate that intersection instead of all
+  // moves; traversal order and node counts are unchanged.
+  const zeroMasks = (table, size, solved) => {
+    const zero = new Int32Array(size), near = new Int32Array(size);
+    const canZero = new Uint8Array(size);
+    for (let v = 0; v < size; v++) {
+      let mask = 0;
+      for (let m = 0; m < 18; m++) if (table[v * 18 + m] === solved) mask |= 1 << m;
+      zero[v] = mask;
+      canZero[v] = mask !== 0 || v === solved ? 1 : 0;
+    }
+    for (let v = 0; v < size; v++) {
+      let mask = 0;
+      for (let m = 0; m < 18; m++) if (canZero[table[v * 18 + m]]) mask |= 1 << m;
+      near[v] = mask;
+    }
+    return { zero, near };
+  };
+  const tz = zeroMasks(T.twistMove, N_TWIST, 0);
+  const fz = zeroMasks(T.flipMove, N_FLIP, 0);
+  const sz = zeroMasks(T.sliceMove, N_SLICE, SLICE_SOLVED);
+  T.twistZero = tz.zero; T.twistNear = tz.near;
+  T.flipZero = fz.zero; T.flipNear = fz.near;
+  T.sliceZero = sz.zero; T.sliceNear = sz.near;
   T.ready = true;
   T.genMs = Date.now() - t0;
   return T.genMs;
@@ -409,7 +460,7 @@ const sameMat = (A, B) => A.flat().join() === B.flat().join();
  * nodes spent. Deterministic: the budget counts nodes, never time.
  */
 export function solve(cube, nodeBudget, opts = {}) {
-  opts = { nViews: 12, ...opts };
+  opts = { nViews: 6, ...opts };
   initTables();
   let best = null;
   let bestLen = 25; // search only for strictly shorter than this
@@ -419,11 +470,12 @@ export function solve(cube, nodeBudget, opts = {}) {
 
   let viewList = VIEWS;
   if (opts.nViews) {
-    // One rotation per signed axis: the view's U/D axis points along
-    // +y, +x, +z, -y, -x, -z in the original cube, each followed by its
-    // inverse — twelve views. (Rotations that only spin the cube about
-    // its U/D axis search an isomorphic tree, so they are not used;
-    // covering all six signed axes is what diversifies the search.)
+    // One rotation per axis: the view's U/D axis points along +y, +x, +z
+    // in the original cube, each followed by its inverse — six views.
+    // (Rotations that only spin the cube about its U/D axis search an
+    // isomorphic tree, and the negative axes duplicate the positive ones
+    // with the subgroup flipped, so neither is used; covering all three
+    // axes in both directions is what diversifies the search.)
     const axes = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
     const ordered = axes.map((axis) => {
       if (axis[1] === 1) return null;
@@ -439,15 +491,17 @@ export function solve(cube, nodeBudget, opts = {}) {
     }
     viewList = viewList.slice(0, opts.nViews);
   }
-  const viewIdx = opts.views ?? viewList.map((_, i) => i);
   const viewCubesAll = viewList.map((v) => {
     let c = v.rot ? rotateCube(cube, v.rot) : cube;
     if (v.inv) c = inverseCube(c);
     return c;
   });
-  for (const c of viewCubesAll) {
-    lowerBound = Math.max(lowerBound, dist1(twistGet(c.co), flipGet(c.eo), sliceGet(c.ep)));
-  }
+  const viewD1 = viewCubesAll.map((c) => dist1(twistGet(c.co), flipGet(c.eo), sliceGet(c.ep)));
+  for (const d of viewD1) lowerBound = Math.max(lowerBound, d);
+  // Search the views whose phase 1 starts closest to the subgroup first
+  // (stable for ties, so the order stays deterministic).
+  const viewIdx = opts.views ??
+    viewList.map((_, i) => i).sort((a, b) => viewD1[a] - viewD1[b] || a - b);
 
   for (let vj = 0; vj < viewIdx.length; vj++) {
     const vi = viewIdx[vj];
@@ -512,8 +566,8 @@ function simplify(moves) {
 function solveView(cube, budget, bestLen, opts = {}) {
   const attemptCap = opts.attemptCap ?? 30000;
   const collectCap = opts.collectCap ?? 8000;
-  const levelCap = opts.levelCap ?? 500000;
-  const d1Extra = opts.d1Extra ?? 5;
+  const levelCap = opts.levelCap ?? 600000;
+  const d1Extra = opts.d1Extra ?? 6;
   const stats = { p1: 0, p2: 0, leaves: 0, attempts: 0, aborts: 0, d1reached: -1 };
   const twist0 = twistGet(cube.co), flip0 = flipGet(cube.eo), slice0 = sliceGet(cube.ep);
   const path = new Int8Array(64);
@@ -525,8 +579,12 @@ function solveView(cube, budget, bestLen, opts = {}) {
   let levelNodes = 0;
 
   const twistMove = T.twistMove, flipMove = T.flipMove, sliceMove = T.sliceMove;
+  const twistMoveS = T.twistMoveS, flipMoveS = T.flipMoveS, twistMoveF = T.twistMoveF;
+  const twistZero = T.twistZero, flipZero = T.flipZero, sliceZero = T.sliceZero;
+  const twistNear = T.twistNear, flipNear = T.flipNear, sliceNear = T.sliceNear;
   const pST = T.pSliceTwist, pSF = T.pSliceFlip, pTF = T.pTwistFlip;
   const cornerMove = T.cornerMove, udEdgeMove = T.udEdgeMove, slicePermMove = T.slicePermMove;
+  const cornerMoveS = T.cornerMoveS, udEdgeMoveS = T.udEdgeMoveS;
   const pCS = T.pCornerSlice, pUS = T.pUdSlice;
 
   // ---- phase 2: IDA* inside the subgroup, moves ordered by child bound
@@ -550,7 +608,7 @@ function solveView(cube, budget, bestLen, opts = {}) {
       const c2 = cornerMove[corner * 10 + s];
       const u2 = udEdgeMove[ud * 10 + s];
       const sp2 = slicePermMove[slicePerm * 10 + s];
-      const d2 = Math.max(pCS[c2 * N_PERM4 + sp2], pUS[u2 * N_PERM4 + sp2]);
+      const d2 = Math.max(pCS[cornerMoveS[corner * 10 + s] + sp2], pUS[udEdgeMoveS[ud * 10 + s] + sp2]);
       if (d2 > togo - 1) continue;
       let i = base + n++;
       while (i > base && p2d[i - 1] > d2) {
@@ -584,8 +642,9 @@ function solveView(cube, budget, bestLen, opts = {}) {
   }
 
   // ---- phase 1: enumerate subgroup entries at exact depth, collect them
-  const cpBuf = new Array(8), epBuf = new Array(12), tmp4 = new Array(4);
-  const cpAlt = new Array(8), epAlt = new Array(12);
+  let cpBuf = new Int8Array(8), epBuf = new Int8Array(12);
+  let cpAlt = new Int8Array(8), epAlt = new Int8Array(12);
+  const tmp4 = new Int8Array(4);
   let candidates = [];
   let seenStates = new Set();
   function collectLeaf(d1) {
@@ -596,8 +655,8 @@ function solveView(cube, budget, bestLen, opts = {}) {
       const m = MOVE[path[i]];
       for (let to = 0; to < 8; to++) cpAlt[to] = cpBuf[m.cp[to]];
       for (let to = 0; to < 12; to++) epAlt[to] = epBuf[m.ep[to]];
-      for (let to = 0; to < 8; to++) cpBuf[to] = cpAlt[to];
-      for (let to = 0; to < 12; to++) epBuf[to] = epAlt[to];
+      const tc = cpBuf; cpBuf = cpAlt; cpAlt = tc; // ping-pong, no copy back
+      const te = epBuf; epBuf = epAlt; epAlt = te;
     }
     const corner = permRank(cpBuf, 8);
     const ud = permRank(epBuf, 8);
@@ -625,17 +684,40 @@ function solveView(cube, budget, bestLen, opts = {}) {
       return;
     }
     if (togo === 1 && twist === 0 && flip === 0 && slice === SLICE_SOLVED) return;
-    const next = NEXT1[lastFace + 1];
     const tw18 = twist * 18, fl18 = flip * 18, sl18 = slice * 18;
     const limit = togo - 1;
-    for (let k = 0; k < next.length; k++) {
-      const m = next[k];
+    if (togo <= 2) {
+      // Last two levels: only moves in the intersection of the three
+      // coordinates' zeroing (togo 1) or near-zeroing (togo 2) masks can
+      // pass pruning; iterate those, in the same ascending order.
+      let mask = NEXT1_MASK[lastFace + 1] & (togo === 1
+        ? twistZero[twist] & flipZero[flip] & sliceZero[slice]
+        : twistNear[twist] & flipNear[flip] & sliceNear[slice]);
+      while (mask) {
+        const bit = mask & -mask;
+        const m = 31 - Math.clz32(bit);
+        mask ^= bit;
+        const t2 = twistMove[tw18 + m];
+        const f2 = flipMove[fl18 + m];
+        const s2 = sliceMove[sl18 + m];
+        if (pST[twistMoveS[tw18 + m] + s2] > limit) continue;
+        if (pSF[flipMoveS[fl18 + m] + s2] > limit) continue;
+        if (pTF[twistMoveF[tw18 + m] + f2] > limit) continue;
+        path[depth] = m;
+        phase1(depth + 1, limit, t2, f2, s2, (m / 3) | 0);
+        if (stop || levelStop) return;
+      }
+      return;
+    }
+    const base = (lastFace + 1) * 18, nNext = NEXT1_LEN[lastFace + 1];
+    for (let k = 0; k < nNext; k++) {
+      const m = NEXT1_FLAT[base + k];
       const t2 = twistMove[tw18 + m];
       const f2 = flipMove[fl18 + m];
       const s2 = sliceMove[sl18 + m];
-      if (pST[t2 * N_SLICE + s2] > limit) continue;
-      if (pSF[f2 * N_SLICE + s2] > limit) continue;
-      if (pTF[t2 * N_FLIP + f2] > limit) continue;
+      if (pST[twistMoveS[tw18 + m] + s2] > limit) continue;
+      if (pSF[flipMoveS[fl18 + m] + s2] > limit) continue;
+      if (pTF[twistMoveF[tw18 + m] + f2] > limit) continue;
       path[depth] = m;
       phase1(depth + 1, limit, t2, f2, s2, (m / 3) | 0);
       if (stop || levelStop) return;
