@@ -419,10 +419,19 @@ export function solve(cube, nodeBudget, opts = {}) {
 
   let viewList = VIEWS;
   if (opts.nViews) {
-    // Interleave: identity, inverse, then rotations (axis-changing first),
-    // each followed by its inverse.
-    const ordered = [null, ROT_Z, ROT_X,
-      ...ROTATIONS.filter((M) => !isIdentity(M) && !sameMat(M, ROT_Z) && !sameMat(M, ROT_X))];
+    // One rotation per signed axis: the view's U/D axis points along
+    // +y, +x, +z, -y, -x, -z in the original cube, each followed by its
+    // inverse — twelve views. (Rotations that only spin the cube about
+    // its U/D axis search an isomorphic tree, so they are not used;
+    // covering all six signed axes is what diversifies the search.)
+    const axes = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
+    const ordered = axes.map((axis) => {
+      if (axis[1] === 1) return null;
+      return ROTATIONS.find((M) => {
+        const a = applyMat(transpose(M), [0, 1, 0]);
+        return a[0] === axis[0] && a[1] === axis[1] && a[2] === axis[2];
+      });
+    });
     viewList = [];
     for (const rot of ordered) {
       viewList.push({ rot, inv: false }, { rot, inv: true });
@@ -502,8 +511,8 @@ function simplify(moves) {
  */
 function solveView(cube, budget, bestLen, opts = {}) {
   const attemptCap = opts.attemptCap ?? 30000;
-  const collectCap = opts.collectCap ?? 4000;
-  const levelCap = opts.levelCap ?? 300000;
+  const collectCap = opts.collectCap ?? 8000;
+  const levelCap = opts.levelCap ?? 500000;
   const d1Extra = opts.d1Extra ?? 5;
   const stats = { p1: 0, p2: 0, leaves: 0, attempts: 0, aborts: 0, d1reached: -1 };
   const twist0 = twistGet(cube.co), flip0 = flipGet(cube.eo), slice0 = sliceGet(cube.ep);
@@ -561,21 +570,17 @@ function solveView(cube, budget, bestLen, opts = {}) {
     return false;
   }
 
-  function attemptPhase2(cand, d1) {
+  /** Try one candidate at exactly d2 phase-2 moves (breadth attempt). */
+  function attemptExact(cand, d1, d2) {
     stats.attempts++;
     for (let i = 0; i < d1; i++) path[i] = cand.p[i];
     attemptLimit = best ? attemptCap : attemptCap * 16;
-    for (let d2 = cand.d2min; d1 + d2 < bestLen;) {
-      attemptSpent = 0;
-      attemptAbort = false;
-      if (phase2(d1, d2, cand.corner, cand.ud, cand.slicePerm, cand.lastFace)) {
-        best = Array.from(path.subarray(0, d1 + d2));
-        bestLen = d1 + d2;
-        return;
-      }
-      if (stop) return;
-      if (attemptAbort) { stats.aborts++; truncated = true; d2 += 2; } else d2 += 1;
-    }
+    attemptSpent = 0;
+    attemptAbort = false;
+    if (phase2(d1, d2, cand.corner, cand.ud, cand.slicePerm, cand.lastFace)) {
+      best = Array.from(path.subarray(0, d1 + d2));
+      bestLen = d1 + d2;
+    } else if (attemptAbort) { stats.aborts++; truncated = true; }
   }
 
   // ---- phase 1: enumerate subgroup entries at exact depth, collect them
@@ -646,10 +651,16 @@ function solveView(cube, budget, bestLen, opts = {}) {
     levelNodes = 0;
     phase1(0, d1, twist0, flip0, slice0, -1);
     candidates.sort((a, b) => a.d2min - b.d2min);
-    for (const cand of candidates) {
-      if (stop) break;
-      if (d1 + cand.d2min >= bestLen) break; // sorted: the rest cannot beat it
-      attemptPhase2(cand, d1);
+    // Breadth over candidates by target total length: try every candidate
+    // that could reach `target` before spending proofs on longer totals
+    // for a single candidate.
+    for (let target = d1 + (candidates[0]?.d2min ?? 0); target < bestLen && !stop; target++) {
+      for (const cand of candidates) {
+        if (stop) break;
+        if (d1 + cand.d2min > target) break; // sorted: the rest cannot reach it
+        attemptExact(cand, d1, target - d1);
+        if (bestLen <= target) break;
+      }
     }
   }
   if (d1min + d1Extra < bestLen - 1) truncated = true;
