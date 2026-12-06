@@ -22,15 +22,18 @@ How it works:
   sorted by the phase-2 lower bound, and phase 2 is attempted breadth
   first by target total length across all candidates, each attempt
   node-capped so one hard proof cannot eat the budget.
-- The search budget is a fixed node count shared across twelve views of
-  each cube (one whole-cube rotation per signed axis, so phase 1 orients
-  each of the three axes in both directions, each view also inverted)
-  and across the whole set — never a clock, so two runs write identical
-  bytes.
+- The search budget is a fixed node count shared across six views of
+  each cube (one whole-cube rotation per axis, so phase 1 orients each
+  of the three axes, each view also inverted), searched in ascending
+  phase-1 distance order, and across the whole set — never a clock, so
+  two runs write identical bytes. Phase-1 enumeration goes six levels
+  past the phase-1 lower bound, and the last two phase-1 levels iterate
+  precomputed zeroing / near-zeroing move lists instead of all moves.
 
 On the kit practice set it solves all 10 cubes in 188 moves total (mean
 18.8) for a practice score of 716,323, in about 35 seconds locally; on
-30 self-generated 16–18-move scrambles it averages 17.97 moves.
+60 self-generated 16–18-move scrambles (two seeds of 30) it totals 1,077
+moves, averaging 17.95.
 
 [![make.fun · rubiks-cube-solver-01-run-20261206](https://make.fun/badge/rubiks-cube-solver-01-run-20261206.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206)
 [![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261206/impaczynw04312-rgb/rubiks-cube-solver/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206/leaderboard)
