@@ -10,7 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { initTables, moveName, parseFacelets, solve } from './solver.mjs';
 
-const TOTAL_NODE_BUDGET = 90000000;
+const TOTAL_NODE_BUDGET = 75000000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
